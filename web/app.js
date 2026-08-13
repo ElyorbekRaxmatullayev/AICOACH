@@ -1,26 +1,7 @@
-/* Клиент AI Coach API.
- *
- * API не меняется — этот файл целиком под его контракт:
- *   POST /api/session   -> session_id + приветствие голосом
- *   WS   /ws/{id}       -> поток PCM16 16 кГц, события в ответ
- *
- * Два независимых AudioContext, и это важно:
- *   micCtx  16 000 Гц — API принимает только этот формат, а просить
- *           контекст сразу в нужной частоте дешевле, чем ресемплить.
- *           Если браузер частоту проигнорировал, ворклет ресемплит сам.
- *   outCtx  системная — воспроизведение mp3 и спектр для сферы.
- *           Играть ответ через 16 кГц-контекст значило бы терять верх.
- */
+
 
 import { CoachScene } from './scene.js';
 
-/* Адрес бэкенда.
- *
- * Порт задаётся в .env, а фронтенд — статика и прочитать .env не может.
- * Поэтому при старте опрашиваем несколько кандидатов и берём первый
- * живой. Явное ?api=http://host:port отменяет поиск — так удобно на
- * деплое и при нестандартном порте.
- */
 const API_OVERRIDE = new URLSearchParams(location.search).get('api');
 const API_CANDIDATES = [
   `${location.protocol}//${location.hostname}:8009`,
@@ -30,7 +11,6 @@ const API_CANDIDATES = [
 let API = API_OVERRIDE || API_CANDIDATES[0];
 let WS_BASE = API.replace(/^http/, 'ws');
 
-/** Ищет живой бэкенд среди кандидатов. Возвращает его /api/health. */
 async function locateApi() {
   const tried = API_OVERRIDE ? [API_OVERRIDE] : API_CANDIDATES;
 
@@ -42,7 +22,7 @@ async function locateApi() {
       WS_BASE = base.replace(/^http/, 'ws');
       return await response.json();
     } catch {
-      // Кандидат не ответил — пробуем следующий
+
     }
   }
   throw new Error(`не отвечает: ${tried.join(', ')}`);
@@ -58,21 +38,19 @@ const state = {
   ws: null,
   scene: null,
   micOn: false,
-  muted: false,     // глушим себя, пока говорит коуч
+  muted: false,
   speaking: false,
 };
 
-/* Ворклет живёт в Blob — не хочется тащить ещё один файл ради 20 строк.
- * Ресемплинг линейный: качества хватает, ведь дальше всё равно Whisper. */
 const WORKLET_SRC = `
 class PCMWorklet extends AudioWorkletProcessor {
   constructor() {
     super();
     this.target = 16000;
-    this.ratio = sampleRate / this.target;   // 1.0, если контекст уже 16к
+    this.ratio = sampleRate / this.target;
     this.frac = 0;
     this.out = [];
-    this.chunk = 1600;                        // ~100 мс при 16 кГц
+    this.chunk = 1600;
   }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
@@ -106,10 +84,6 @@ class PCMWorklet extends AudioWorkletProcessor {
 }
 registerProcessor('pcm-worklet', PCMWorklet);
 `;
-
-// ===========================================================================
-// Инициализация
-// ===========================================================================
 
 async function init() {
   $('start').addEventListener('click', startCall);
@@ -155,7 +129,6 @@ function renderPersonas(personas) {
     el.className = 'persona' + (i === 0 ? ' on' : '');
     el.style.setProperty('--pc', p.color);
 
-    // Строгость наглядно: 5 делений вместо абстрактного числа
     const filled = Math.round((p.strictness ?? 0.5) * 5);
     const meter = Array.from({ length: 5 }, (_, k) =>
       `<i class="${k < filled ? 'fill' : ''}"></i>`).join('');
@@ -192,16 +165,10 @@ function renderModels(models) {
   }
 }
 
-// ===========================================================================
-// Разговор
-// ===========================================================================
-
 async function startCall() {
   $('start').disabled = true;
   $('start').querySelector('.btn-label').textContent = 'подключаюсь…';
 
-  // Контекст создаём СИНХРОННО, пока мы внутри обработчика клика: после
-  // первого await жест пользователя теряется, и Safari отказывает в звуке.
   initOutput();
 
   let data;
@@ -309,10 +276,6 @@ function openSocket() {
   ws.onerror = () => toast('Ошибка соединения', true);
 }
 
-// ===========================================================================
-// Микрофон -> PCM16 -> WebSocket
-// ===========================================================================
-
 const mic = { ctx: null, stream: null, node: null, source: null };
 
 async function startMic() {
@@ -330,7 +293,6 @@ async function startMic() {
     return;
   }
 
-  // Просим сразу 16 кГц: если браузер согласится, ресемплинг не нужен
   mic.ctx = new AudioContext({ sampleRate: 16000 });
   await mic.ctx.audioWorklet.addModule(
     URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }))
@@ -341,12 +303,11 @@ async function startMic() {
 
   mic.node.port.onmessage = ({ data }) => {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    if (state.muted || state.speaking) return;   // не даём коучу услышать себя
+    if (state.muted || state.speaking) return;
     state.ws.send(JSON.stringify({ type: 'audio', data: toBase64(data) }));
   };
 
   mic.source.connect(mic.node);
-  // Ворклет не подключаем к destination — иначе слышно собственное эхо
 
   state.micOn = true;
   $('mic').disabled = false;
@@ -376,10 +337,6 @@ function toggleMute() {
   }
 }
 
-// ===========================================================================
-// Воспроизведение ответа + спектр для сферы
-// ===========================================================================
-
 const out = { ctx: null, analyser: null, gain: null };
 
 function initOutput() {
@@ -389,7 +346,7 @@ function initOutput() {
   out.analyser.fftSize = 1024;
   out.analyser.smoothingTimeConstant = 0.72;
   out.gain = out.ctx.createGain();
-  // gain -> analyser -> динамики: спектр снимается ровно с того, что слышно
+
   out.gain.connect(out.analyser);
   out.analyser.connect(out.ctx.destination);
 }
@@ -408,7 +365,7 @@ function playReply(base64) {
       node = out.ctx.createMediaElementSource(el);
       node.connect(out.gain);
     } catch {
-      el.play().catch(() => {});   // звук важнее картинки
+      el.play().catch(() => {});
       resolve();
       return;
     }
@@ -420,7 +377,7 @@ function playReply(base64) {
 
     const finish = () => {
       URL.revokeObjectURL(url);
-      try { node.disconnect(); } catch { /* уже отключён */ }
+      try { node.disconnect(); } catch {  }
       state.speaking = false;
       scene('idle');
       setState('live', 'на связи');
@@ -436,10 +393,6 @@ function playReply(base64) {
   });
 }
 
-// ===========================================================================
-// HUD
-// ===========================================================================
-
 function scene(mode) {
   state.scene?.setMode(mode);
 }
@@ -453,7 +406,6 @@ function showPronunciation(p) {
   const value = Math.round(p.overall ?? 0);
   $('score-value').textContent = value;
 
-  // Дуга: 327 — длина окружности r=52, отсюда dashoffset
   const arc = $('arc-fg');
   arc.style.strokeDashoffset = String(327 - (327 * Math.min(value, 100)) / 100);
   arc.style.stroke =
@@ -545,21 +497,16 @@ async function openDrawer() {
       </div>`).join('')}`;
 }
 
-// ===========================================================================
-// Утилиты
-// ===========================================================================
-
 let toastTimer = null;
 function toast(text, isError = false) {
   const el = $('toast');
   el.textContent = text;
   el.className = 'toast show' + (isError ? ' err' : '');
   clearTimeout(toastTimer);
-  // Ошибку держим дольше: её надо успеть прочитать
+
   toastTimer = setTimeout(() => el.classList.remove('show'), isError ? 11000 : 4200);
 }
 
-/** Достаёт человекочитаемую причину из ответа FastAPI. */
 async function readError(response) {
   const raw = await response.text();
   try {
@@ -570,7 +517,6 @@ async function readError(response) {
   }
 }
 
-/** Переводит частые провалы провайдеров в понятный совет. */
 function explain(message) {
   const m = String(message);
   if (/401|invalid_api_key|Incorrect API key/i.test(m)) {
@@ -592,7 +538,6 @@ function esc(str) {
   return d.innerHTML;
 }
 
-/* btoa не принимает большие массивы через apply — режем на куски */
 function toBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   const CHUNK = 0x8000;

@@ -1,5 +1,4 @@
-/* AI Coach — тёмно-синий минимализм с HUD-акцентами.
-   Палитра держится на трёх синих и одном голубом свечении. */
+
 
 :root {
   --bg-0:      #04070f;
@@ -29,7 +28,6 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Фоновая сетка — еле видна, но даёт ощущение приборной панели */
 .grid-bg {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background-image:
@@ -49,8 +47,6 @@ body {
 
 .screen { position: fixed; inset: 0; z-index: 2; display: none; }
 .screen.active { display: block; }
-
-/* ============================ ЭКРАН ВЫБОРА ============================ */
 
 #setup { overflow-y: auto; }
 
@@ -114,8 +110,6 @@ h1 {
   background: linear-gradient(90deg, var(--line), transparent);
 }
 
-/* --- карточки персон --- */
-
 .personas {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(178px, 1fr));
@@ -160,8 +154,6 @@ h1 {
   font-family: var(--mono); font-size: 9px; font-weight: 400;
   color: var(--muted); letter-spacing: .8px; margin-left: 6px;
 }
-
-/* --- поля --- */
 
 .params { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 26px; }
 .field.wide { grid-column: 1 / -1; }
@@ -222,8 +214,6 @@ input::placeholder { color: #46526e; }
 .btn-start:hover:not(:disabled) .btn-glow { animation: sweep 1.1s ease; }
 @keyframes sweep { to { transform: translateX(100%); } }
 
-/* ============================ ЭКРАН РАЗГОВОРА ============================ */
-
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
 .hud {
@@ -269,8 +259,6 @@ input::placeholder { color: #46526e; }
 }
 .hud-btn:hover { color: var(--text); border-color: rgba(120,165,255,.34); }
 .hud-btn.danger:hover { color: var(--bad); border-color: rgba(255,95,109,.42); }
-
-/* --- панель произношения справа --- */
 
 .readout {
   position: absolute; right: 26px; top: 50%; transform: translate(14px, -50%);
@@ -320,8 +308,6 @@ input::placeholder { color: #46526e; }
   padding: 1px 6px; margin: 2px 4px 0 0; font-size: 12px;
 }
 
-/* --- микрофон --- */
-
 .hud-bottom { margin-top: auto; display: flex; flex-direction: column; align-items: center; }
 
 .mic-shell { position: relative; display: grid; place-items: center; }
@@ -364,10 +350,6 @@ input::placeholder { color: #46526e; }
   letter-spacing: .7px; margin-top: 16px;
 }
 
-/* --- всплывашка --- */
-
-/* fixed, а не absolute: элемент живёт вне экранов и должен всплывать
-   поверх любого из них */
 .toast {
   position: fixed; bottom: 40px; left: 50%;
   transform: translate(-50%, 10px);
@@ -380,8 +362,6 @@ input::placeholder { color: #46526e; }
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.err { border-color: rgba(255,95,109,.4); color: #ff9aa2; }
-
-/* ============================ ПАНЕЛЬ ОШИБОК ============================ */
 
 .drawer {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 20;

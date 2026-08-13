@@ -6,11 +6,6 @@
 <title>AI COACH — realtime</title>
 <link rel="stylesheet" href="style.css">
 
-<!--
-  Three.js грузится с CDN через importmap. Нужен интернет при первой
-  загрузке, дальше браузер кэширует. Хочешь офлайн — скачай three в
-  ./vendor/ и поправь пути ниже.
--->
 <script type="importmap">
 {
   "imports": {
@@ -22,11 +17,9 @@
 </head>
 <body>
 
-<!-- Фон: звёздная сетка на всё окно -->
 <div class="grid-bg"></div>
 <div class="vignette"></div>
 
-<!-- ======================= ЭКРАН 1 · ВЫБОР ======================= -->
 <section id="setup" class="screen active">
   <div class="setup-inner">
 
@@ -84,7 +77,6 @@
   </div>
 </section>
 
-<!-- ======================= ЭКРАН 2 · РАЗГОВОР ======================= -->
 <section id="call" class="screen">
 
   <canvas id="scene"></canvas>
@@ -105,7 +97,6 @@
       </div>
     </div>
 
-    <!-- Читаемость произношения: единственные цифры на экране -->
     <aside class="readout" id="readout">
       <div class="readout-score">
         <svg viewBox="0 0 120 120" class="arc">
@@ -133,11 +124,8 @@
   </div>
 </section>
 
-<!-- Всплывашка вне секций-экранов: иначе на экране выбора она попадает
-     под display:none и ошибки становятся невидимыми -->
 <div id="toast" class="toast"></div>
 
-<!-- Панель накопленных ошибок -->
 <aside id="drawer" class="drawer">
   <div class="drawer-head">
     <h2>Над чем работаем</h2>

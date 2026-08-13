@@ -1,57 +1,4 @@
-"""AI Coach API — разговорный тренажёр английского. Только backend.
-
-Один файл, никакого фронтенда. Клиент — любой: браузер, мобильное
-приложение, что угодно, что умеет WebSocket.
-
-    python main.py                      # запуск
-    uvicorn main:app --reload           # то же с автоперезагрузкой
-
-===============================================================================
-ПРОТОКОЛ
-===============================================================================
-
-REST
-    GET  /api/health                 живость + что настроено
-    GET  /api/personas               характеры коуча
-    GET  /api/models                 доступные LLM (те, для которых есть ключ)
-    POST /api/session                начать разговор -> session_id
-    POST /api/session/{id}/end       завершить
-    POST /api/turn/{id}              REST-ход: загрузить файл (webm/ogg/mp3/wav)
-    GET  /api/stats/{user_id}        сводка по ошибкам
-    GET  /api/mistakes/{user_id}     полный список ошибок
-    POST /api/realtime/token         эфемерный ключ OpenAI Realtime
-
-WebSocket  /ws/{session_id}   — основной, реалтаймовый
-
-    Клиент шлёт СЫРОЙ PCM: signed 16-bit little-endian, 16000 Гц, моно.
-    Не webm и не ogg. Причина: чанки MediaRecorder нельзя декодировать
-    по отдельности (заголовки только в первом), а на PCM серверный VAD
-    считается тривиально и перекодирование в горячем пути не нужно.
-
-    В браузере это AudioWorklet: getUserMedia -> resample 16k -> Int16Array.
-
-    Клиент -> сервер (JSON):
-        {"type": "audio",  "data": "<base64 PCM16>"}   поток, чанки 20-200 мс
-        {"type": "commit"}                             досрочно оборвать реплику
-        {"type": "text",   "text": "..."}              ход текстом, без звука
-        {"type": "cancel"}                             сбросить накопленное
-
-    Сервер -> клиент (JSON):
-        {"type": "ready",          "greeting_audio": "<base64 mp3>", ...}
-        {"type": "speech_started"}                     VAD услышал голос
-        {"type": "speech_ended",   "ms": 2140}         VAD услышал тишину
-        {"type": "processing",     "stage": "..."}     transcribing | analysing | replying
-        {"type": "pronunciation",  "overall": 82, "words": [...], ...}
-        {"type": "corrections",    "items": [...]}
-        {"type": "reply",          "text": "...", "audio": "<base64 mp3>"}
-        {"type": "error",          "message": "..."}
-
-    Транскрипт клиенту НЕ отправляется: он нужен модели, а не пользователю.
-    Нужен для отладки — включи DEBUG_SEND_TRANSCRIPT=true в .env.
-
-===============================================================================
-"""
-
+"""AI Coach API — разговорный тренажёр английского. Только backend."""
 from __future__ import annotations
 
 import asyncio
@@ -93,11 +40,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 log = logging.getLogger("aicoach")
 
 
-# =============================================================================
-# КОНФИГУРАЦИЯ
-# =============================================================================
-
-
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
@@ -120,8 +62,6 @@ class Settings(BaseSettings):
     realtime_model: str = "gpt-4o-realtime-preview"
     realtime_voice: str = "alloy"
 
-    # Пауза тишины, после которой реплика считается законченной (мс).
-    # Прямо влияет на ощущаемую задержку — см. VAD_SILENCE_MS ниже.
     vad_silence_ms: int = 800
 
     database_url: str = "sqlite+aiosqlite:///./aicoach.db"
@@ -130,10 +70,8 @@ class Settings(BaseSettings):
     port: int = 8000
     log_level: str = "INFO"
 
-    # Домены фронтенда. "*" удобно в разработке, в проде перечисли явно.
     cors_origins: str = "*"
 
-    # Отладка: отдавать ли клиенту распознанный текст
     debug_send_transcript: bool = False
 
     @property
@@ -150,21 +88,7 @@ class Settings(BaseSettings):
 
 
 def _apply_env_file() -> list[str]:
-    """Делает .env приоритетнее переменных окружения — но только если файл есть.
-
-    По умолчанию pydantic-settings ставит окружение выше файла. Для прода это
-    правильно, а на машине разработчика даёт коварную ловушку: забытый ключ в
-    системных переменных молча перебивает свежий .env, приложение рапортует
-    «ключ есть» и ловит 401 на каждом вызове. Хуже того, уже открытый терминал
-    держит копию старого окружения даже после удаления переменной из реестра,
-    поэтому «перезапусти сервер» не помогает — нужно закрыть само окно.
-
-    Отсюда правило: есть .env — значит это машина разработчика, и файл
-    авторитетнее. Нет .env (образ Docker, systemd, хостинг) — ничего не
-    меняется, конфиг приходит через окружение штатным путём.
-
-    Возвращает список замен, чтобы залогировать их, когда логирование поднимется.
-    """
+    """Делает .env приоритетнее переменных окружения — но только если файл есть."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if not os.path.exists(path):
         return []
@@ -184,7 +108,6 @@ def _apply_env_file() -> list[str]:
 
                 previous = os.environ.get(name)
                 if previous is not None and previous != value:
-                    # Секреты в лог не пишем — только хвосты, чтобы опознать
                     notes.append(
                         f"{name}: значение из .env (...{value[-6:]}) вытеснило "
                         f"переменную окружения (...{previous[-6:]})"
@@ -200,27 +123,16 @@ _ENV_NOTES = _apply_env_file()
 
 settings = Settings()
 
-# Параметры звука на WebSocket. Менять только вместе с клиентом.
 SAMPLE_RATE = 16000
 BYTES_PER_SAMPLE = 2
 
-# VAD: подобрано под обычный микрофон ноутбука в тихой комнате
-VAD_SPEECH_RMS = 0.018          # выше — считаем, что говорят
-VAD_MIN_SPEECH_MS = 400         # короче — это кашель, а не реплика
-MAX_UTTERANCE_MS = 55_000       # предел Azure short-audio (60 с) с запасом
+VAD_SPEECH_RMS = 0.018
+VAD_MIN_SPEECH_MS = 400
+MAX_UTTERANCE_MS = 55_000
 
-# Пауза, после которой реплика считается законченной. Это чистое мёртвое
-# время: обработка не начинается, пока оно не истечёт, и оно целиком попадает
-# в ощущаемую задержку. 800 мс — компромисс: короче начнёт рубить на паузах
-# внутри фразы, длиннее заметно тормозит разговор.
 VAD_SILENCE_MS = settings.vad_silence_ms
 
 HISTORY_TURNS = 12
-
-
-# =============================================================================
-# БАЗА ДАННЫХ
-# =============================================================================
 
 
 def utcnow() -> dt.datetime:
@@ -233,7 +145,6 @@ class Base(DeclarativeBase):
 
 class Persona(Base):
     """Характер коуча. Новый режим = строка в этой таблице, без правки кода."""
-
     __tablename__ = "personas"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -295,10 +206,7 @@ class Message(Base):
 
 
 class Mistake(Base):
-    """Долгая память. Ключ (user, kind, key) уникален: повтор не плодит
-    строку, а растит счётчик — именно это позволяет коучу сказать
-    «ты снова путаешь X»."""
-
+    """Долгая память. Ключ (user, kind, key) уникален: повтор не плодит"""
     __tablename__ = "mistakes"
     __table_args__ = (UniqueConstraint("user_id", "kind", "key"),)
 
@@ -465,11 +373,6 @@ async def init_db() -> None:
                 session.add(Persona(**data))
 
 
-# =============================================================================
-# АУДИО
-# =============================================================================
-
-
 class AudioError(RuntimeError):
     pass
 
@@ -484,18 +387,14 @@ def ffmpeg_path() -> str:
         import imageio_ffmpeg
 
         return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise AudioError(
             "ffmpeg не найден. Установи в систему или `pip install imageio-ffmpeg`."
         ) from exc
 
 
 def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
-    """Оборачивает сырой PCM16 моно в WAV-контейнер.
-
-    Горячий путь WebSocket: перекодирование не нужно, только 44 байта
-    заголовка поверх того, что уже пришло от клиента.
-    """
+    """Оборачивает сырой PCM16 моно в WAV-контейнер."""
     byte_rate = sample_rate * BYTES_PER_SAMPLE
     header = b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVE"
     header += b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, sample_rate, byte_rate, 2, 16)
@@ -504,10 +403,7 @@ def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
 
 
 async def any_to_wav16k(audio: bytes) -> bytes:
-    """Любой контейнер (webm/ogg/mp3/m4a/wav) -> WAV PCM16 16 кГц моно.
-
-    Используется только для REST-загрузки файлов. WebSocket идёт мимо.
-    """
+    """Любой контейнер (webm/ogg/mp3/m4a/wav) -> WAV PCM16 16 кГц моно."""
     process = await asyncio.create_subprocess_exec(
         ffmpeg_path(),
         "-hide_banner", "-loglevel", "error",
@@ -540,18 +436,12 @@ def rms(pcm: bytes) -> float:
 
 
 class VoiceBuffer:
-    """Серверный VAD: копит PCM и сам решает, когда реплика закончилась.
-
-    Зачем на сервере, а не в браузере: клиенту тогда не нужно ничего
-    реализовывать — шли поток и слушай события. Мобильное приложение и
-    веб получают одинаковое поведение бесплатно.
-    """
-
+    """Серверный VAD: копит PCM и сам решает, когда реплика закончилась."""
     def __init__(self) -> None:
         self.chunks: list[bytes] = []
         self.speech_ms = 0.0
         self.silence_ms = 0.0
-        self.triggered = False   # услышали голос хотя бы раз
+        self.triggered = False
 
     @property
     def duration_ms(self) -> float:
@@ -584,7 +474,6 @@ class VoiceBuffer:
             ):
                 return "speech_ended"
 
-        # Страховка от бесконечной реплики: Azure не примет длиннее минуты
         if self.duration_ms >= MAX_UTTERANCE_MS and self.triggered:
             return "speech_ended"
 
@@ -594,11 +483,6 @@ class VoiceBuffer:
         wav = pcm_to_wav(b"".join(self.chunks))
         self.reset()
         return wav
-
-
-# =============================================================================
-# ПРОВАЙДЕРЫ
-# =============================================================================
 
 
 @dataclass
@@ -642,11 +526,7 @@ class PronunciationReport:
         return bad[:limit]
 
     def weak_phonemes(self, threshold: float = 60.0) -> dict[str, list[str]]:
-        """Фонема -> слова, где она провалена.
-
-        Ключевая нормализация: /θ/ в think, three и birthday — одна
-        проблема, а не три разных.
-        """
+        """Фонема -> слова, где она провалена."""
         result: dict[str, list[str]] = {}
         for word in self.words:
             for ph in word.phonemes:
@@ -678,15 +558,10 @@ class PronunciationReport:
         }
 
 
-# --- LLM ---------------------------------------------------------------------
-
-# Модели Claude, отклоняющие temperature (Opus 5, Sonnet 5, Opus 4.7/4.8):
-# отправка параметра сэмплинга возвращает 400. Тон задаётся промптом.
 _CLAUDE_NO_SAMPLING = (
     "claude-opus-5", "claude-sonnet-5", "claude-fable-5",
     "claude-mythos-5", "claude-opus-4-7", "claude-opus-4-8",
 )
-# Модели, понимающие output_config.effort (на haiku-4-5 это ошибка)
 _CLAUDE_EFFORT = (
     "claude-opus-5", "claude-sonnet-5", "claude-fable-5",
     "claude-mythos-5", "claude-opus-4-",
@@ -766,7 +641,6 @@ async def llm_chat(
         response = await _anthropic().messages.create(
             model=model, max_tokens=max_tokens, system=system, messages=turns, **extras
         )
-        # Классификаторы могут отклонить запрос — content тогда пуст
         if response.stop_reason == "refusal":
             return "Let's talk about something else."
         return "".join(b.text for b in response.content if b.type == "text").strip()
@@ -911,9 +785,6 @@ def resolve_model(preferred: str = "") -> str:
     return models[0]["id"]
 
 
-# --- Речь --------------------------------------------------------------------
-
-
 async def transcribe(wav: bytes) -> str:
     response = await _openai().audio.transcriptions.create(
         model=settings.stt_model, file=("speech.wav", wav), language="en"
@@ -928,7 +799,6 @@ async def synthesize(text: str, *, voice: str, style: str = "") -> bytes:
         "input": text,
         "response_format": "mp3",
     }
-    # instructions понимают только gpt-4o-*-tts; на tts-1 это ошибка
     if style and "gpt-4o" in settings.tts_model:
         kwargs["instructions"] = style
     response = await _openai().audio.speech.create(**kwargs)
@@ -936,12 +806,7 @@ async def synthesize(text: str, *, voice: str, style: str = "") -> bytes:
 
 
 async def assess_pronunciation(wav: bytes) -> PronunciationReport:
-    """Azure Pronunciation Assessment через REST.
-
-    REST, а не SDK: у azure-cognitiveservices-speech регулярно нет колёс
-    под свежие версии Python. Пустой ReferenceText = режим unscripted:
-    движок сам распознаёт сказанное и оценивает относительно него.
-    """
+    """Azure Pronunciation Assessment через REST."""
     params = {
         "ReferenceText": "",
         "GradingSystem": "HundredMark",
@@ -1009,9 +874,6 @@ async def assess_pronunciation(wav: bytes) -> PronunciationReport:
     )
 
 
-# Предохранитель для Azure. Неверный ключ или регион не «чинятся» сами, а
-# каждый обречённый запрос добавляется к задержке КАЖДОЙ реплики. После
-# нескольких подряд отказов перестаём звонить туда на время.
 _AZURE_FAILS = 0
 _AZURE_MUTED_UNTIL = 0.0
 AZURE_FAIL_LIMIT = 3
@@ -1029,7 +891,7 @@ async def listen(wav: bytes) -> tuple[str, PronunciationReport | None]:
             if report.transcript.strip():
                 _AZURE_FAILS = 0
                 return report.transcript, report
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             _AZURE_FAILS += 1
             log.warning("Azure не справился (%s), откат на Whisper", exc)
             if _AZURE_FAILS >= AZURE_FAIL_LIMIT:
@@ -1044,10 +906,6 @@ async def listen(wav: bytes) -> tuple[str, PronunciationReport | None]:
 
     return await transcribe(wav), None
 
-
-# =============================================================================
-# ПРОМПТ
-# =============================================================================
 
 BASE_RULES = """\
 You are a spoken-English coach. The learner is practising by TALKING to you,
@@ -1068,7 +926,6 @@ How to correct:
   what changed, then move on.
 - Never correct the same mistake twice in a row.
 """
-
 LEVEL_GUIDANCE = {
     "A1": "Use very simple, short sentences and the most common words. Speak slowly.",
     "A2": "Use simple sentences and everyday vocabulary. Avoid idioms.",
@@ -1121,10 +978,7 @@ def build_system_prompt(
 def build_turn_context(
     transcript: str, report: PronunciationReport | None, corrections: list[dict]
 ) -> str:
-    """Скрытая справка коучу: что услышали и что в этом не так.
-
-    Уходит system-сообщением перед репликой — пользователь этого не видит.
-    """
+    """Скрытая справка коучу: что услышали и что в этом не так."""
     blocks = [f'The learner just said (transcribed): "{transcript}"']
 
     if report:
@@ -1162,10 +1016,6 @@ def build_turn_context(
     return "\n".join(blocks)
 
 
-# =============================================================================
-# РАЗБОР ЯЗЫКОВЫХ ОШИБОК
-# =============================================================================
-
 _ANALYSIS_SYSTEM = """\
 You are a precise error-detection engine for an English tutoring app.
 You receive a transcript of what a learner said aloud.
@@ -1182,7 +1032,6 @@ For each error, `rule` is the GENERAL pattern, not the specific phrase —
 across many different sentences, so it matters more than the other fields.
 Reuse the same wording for the same underlying rule.
 """
-
 _ANALYSIS_SCHEMA = """\
 Return JSON exactly in this shape:
 {
@@ -1199,8 +1048,6 @@ Return JSON exactly in this shape:
 }
 If there are no real errors, return {"corrections": [], "fluency_note": ""}.
 """
-
-
 async def analyse(transcript: str, level: str) -> dict:
     empty = {"corrections": [], "fluency_note": ""}
     if not transcript or len(transcript.split()) < 3:
@@ -1217,7 +1064,6 @@ async def analyse(transcript: str, level: str) -> dict:
             schema_hint=_ANALYSIS_SCHEMA,
         )
     except Exception:
-        # Разбор — надстройка. Упал он — разговор всё равно продолжается.
         log.exception("Разбор ошибок упал")
         return empty
 
@@ -1234,10 +1080,6 @@ async def analyse(transcript: str, level: str) -> dict:
         "fluency_note": str(data.get("fluency_note", ""))[:300],
     }
 
-
-# =============================================================================
-# ДОЛГАЯ ПАМЯТЬ ОБ ОШИБКАХ
-# =============================================================================
 
 STREAK_TO_RESOLVE = 3
 STALE_AFTER = dt.timedelta(days=60)
@@ -1275,7 +1117,7 @@ async def record_mistake(
     existing.occurrences += 1
     existing.last_seen = utcnow()
     existing.streak_ok = 0
-    existing.resolved_at = None      # рецидив снова открывает ошибку
+    existing.resolved_at = None
     if example:
         existing.example = example
     if correction:
@@ -1285,10 +1127,8 @@ async def record_mistake(
 async def record_pronunciation(
     session: AsyncSession, user: User, report: PronunciationReport
 ) -> None:
-    """Пишем на уровне ФОНЕМ: цель — поймать, что человек в принципе не
-    выговаривает /θ/, а не что он споткнулся на конкретном слове."""
+    """Пишем на уровне ФОНЕМ: цель — поймать, что человек в принципе не"""
     for symbol, words in report.weak_phonemes().items():
-        # Одна фонема в одном слове — оговорка, а не системная проблема
         if len(words) < 2 and report.overall > 60:
             continue
         unique = list(dict.fromkeys(words))
@@ -1320,7 +1160,6 @@ async def record_corrections(
         kind = str(item.get("type", "grammar")).lower()
         if kind not in allowed:
             kind = "grammar"
-        # rule — обобщение ошибки, без него каждая фраза стала бы новой строкой
         key = str(item.get("rule") or item.get("original") or "").strip()
         if not key:
             continue
@@ -1390,11 +1229,6 @@ async def mistake_stats(session: AsyncSession, user: User) -> dict:
     }
 
 
-# =============================================================================
-# ОРКЕСТРАЦИЯ ХОДА
-# =============================================================================
-
-
 @dataclass
 class TurnResult:
     transcript: str
@@ -1404,8 +1238,6 @@ class TurnResult:
     corrections: list[dict]
     fluency_note: str
 
-    # Разбор ошибок не ждут перед ответом — он идёт фоном.
-    # Забрать результат: await finalise_analysis(...)
     analysis_task: "asyncio.Task | None" = None
     user_message_id: int | None = None
 
@@ -1451,31 +1283,12 @@ async def run_turn(
     report: PronunciationReport | None = None,
     speak: bool = True,
 ) -> TurnResult:
-    """Один ход: текст ученика -> реплика коуча.
-
-    Разбор ошибок СНЯТ с пути ответа. Замер показал, почему это важно:
-    разбор 5.9 с, реплика 1.3 с, озвучка 2.3 с. Пока разбор ждали, он
-    определял всю задержку — это и ощущалось как «долго думает».
-
-    Теперь он уходит в фоновую задачу, а ответ отправляется сразу после
-    TTS. Результат разбора забирается позже через finalise_analysis():
-    в WebSocket — уже после отправки реплики, в REST — перед ответом,
-    потому что там всё едет одним куском.
-
-    Размен осознанный: коуч не видит готовый список ошибок за текущую
-    реплику. Он и не обязан — транскрипт и разбор произношения у него
-    есть, ошибки он вылавливает сам. А найденные паттерны попадают в
-    долгую память и подмешиваются в промпт со следующего хода.
-
-    Каждый шаг после транскрипта необязателен: отвалился разбор или
-    озвучка — разговор всё равно продолжается.
-    """
+    """Один ход: текст ученика -> реплика коуча."""
     user = await session.get(User, conversation.user_id)
     persona = await session.get(Persona, conversation.persona_id)
     if user is None or persona is None:
         raise HTTPException(500, "Разговор ссылается на несуществующие записи")
 
-    # Запускаем разбор в фоне и сразу собираем промпт ответа
     analysis_task = asyncio.create_task(analyse(transcript, user.level))
 
     mistakes = await active_mistakes(session, user)
@@ -1493,7 +1306,6 @@ async def run_turn(
         max_tokens=400,
     )
 
-    # Разбор НЕ ждём — он догонит в finalise_analysis()
 
     audio: bytes | None = None
     if speak and reply:
@@ -1504,7 +1316,6 @@ async def run_turn(
         except Exception:
             log.exception("TTS упал, отдаю только текст")
 
-    # corrections пока пусты: их допишет finalise_analysis по id этой записи
     user_message = Message(
         conversation_id=conversation.id,
         role="user",
@@ -1533,13 +1344,7 @@ async def run_turn(
 async def finalise_analysis(
     result: TurnResult, user_id: int, report: PronunciationReport | None
 ) -> list[dict]:
-    """Дожидается фонового разбора и заносит найденное в долгую память.
-
-    Своя сессия БД, и это не мелочь: вызывать нужно ПОСЛЕ того, как сессия
-    хода закрылась. Две одновременные пишущие сессии к SQLite упираются в
-    «database is locked», поэтому запись разнесена по времени, а не
-    распараллелена.
-    """
+    """Дожидается фонового разбора и заносит найденное в долгую память."""
     if result.analysis_task is None:
         return []
 
@@ -1617,11 +1422,6 @@ async def opening_line(
     return TurnResult(reply, reply, audio, None, [], "")
 
 
-# =============================================================================
-# FASTAPI
-# =============================================================================
-
-
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logging.basicConfig(
@@ -1656,15 +1456,7 @@ app.add_middleware(
 
 
 def provider_error(exc: Exception) -> HTTPException:
-    """Ошибку внешнего сервиса — в читаемый HTTP-ответ.
-
-    Именно HTTPException, а не проброс исключения наружу. Разница
-    принципиальная для браузерного клиента: HTTPException обрабатывается
-    ExceptionMiddleware, который стоит ВНУТРИ CORS-мидлвари, поэтому у
-    ответа будут CORS-заголовки и JS сможет прочитать причину. Голое
-    исключение уходит в ServerErrorMiddleware — а он снаружи CORS, и
-    фронтенд увидит только «Failed to fetch» без единой подробности.
-    """
+    """Ошибку внешнего сервиса — в читаемый HTTP-ответ."""
     text = f"{type(exc).__name__}: {exc}"
     log.error("Провайдер отказал: %s", text)
 
@@ -1678,9 +1470,6 @@ def provider_error(exc: Exception) -> HTTPException:
     if "429" in text or "quota" in lowered or "rate limit" in lowered:
         return HTTPException(502, "Лимит или квота провайдера исчерпаны. " + text[:200])
     return HTTPException(502, text[:400])
-
-
-# --- Схемы -------------------------------------------------------------------
 
 
 class SessionRequest(BaseModel):
@@ -1731,17 +1520,9 @@ def turn_payload(result: TurnResult) -> dict:
     return payload
 
 
-# --- REST --------------------------------------------------------------------
-
-
 @app.get("/", tags=["служебное"])
 async def root() -> dict:
-    """Подсказка вместо 404.
-
-    Сервис отдаёт только API — интерфейс лежит в папке web/ и поднимается
-    отдельным статик-сервером. Без этого роута открытый в браузере корень
-    даёт голый 404 и выглядит как «сервер сломан».
-    """
+    """Подсказка вместо 404."""
     return {
         "service": "AI Coach API",
         "docs": "/docs",
@@ -1755,13 +1536,7 @@ async def root() -> dict:
 
 @app.get("/api/health", tags=["служебное"])
 async def health(probe: bool = False) -> dict:
-    """Живость сервиса.
-
-    По умолчанию проверяется только НАЛИЧИЕ ключей, а не их валидность —
-    иначе каждый пинг стоил бы денег. Из-за этого возможна ловушка:
-    ключ задан, но просрочен, и всё выглядит здоровым до первого вызова.
-    `?probe=true` делает один дешёвый запрос к модели и говорит правду.
-    """
+    """Живость сервиса."""
     result = {
         "status": "ok",
         "llm_providers": settings.available_providers(),
@@ -1781,7 +1556,7 @@ async def health(probe: bool = False) -> dict:
                 max_tokens=5,
             )
             result["probe"] = {"ok": True, "model": resolve_model()}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             result["status"] = "degraded"
             result["probe"] = {
                 "ok": False,
@@ -1870,12 +1645,7 @@ async def end_session(session_id: int) -> dict:
 
 @app.post("/api/turn/{session_id}", tags=["разговор"])
 async def rest_turn(session_id: int, file: UploadFile = File(...)) -> dict:
-    """Ход одним запросом: загрузить файл целиком, получить ответ.
-
-    Проще WebSocket, но без реалтайма: клиент сам решает, когда реплика
-    закончилась, и ждёт полного ответа. Годится для мобильных клиентов
-    с кнопкой «записать и отправить».
-    """
+    """Ход одним запросом: загрузить файл целиком, получить ответ."""
     async with db() as session:
         conversation = await session.get(Conversation, session_id)
         if conversation is None:
@@ -1901,7 +1671,6 @@ async def rest_turn(session_id: int, file: UploadFile = File(...)) -> dict:
         except Exception as exc:
             raise provider_error(exc) from exc
 
-    # Вне сессии хода: REST отдаёт всё одним куском, поэтому разбор ждём
     await finalise_analysis(result, user_id, report)
     return turn_payload(result)
 
@@ -1961,14 +1730,7 @@ async def mistakes(user_id: str, include_resolved: bool = False) -> list[dict]:
 
 @app.post("/api/realtime/token", tags=["разговор"])
 async def realtime_token(payload: RealtimeRequest) -> dict:
-    """Эфемерный ключ для OpenAI Realtime (speech-to-speech).
-
-    Браузер соединяется с OpenAI напрямую по WebRTC, наш сервер только
-    выдаёт короткоживущий токен — настоящий ключ в клиент не уезжает.
-
-    В этом режиме произношение по фонемам НЕ оценивается: аудио до нас
-    не доходит. Осознанный размен задержки на разбор.
-    """
+    """Эфемерный ключ для OpenAI Realtime (speech-to-speech)."""
     if not settings.realtime_enabled or not settings.openai_api_key:
         raise HTTPException(400, "Быстрый режим выключен или нет OPENAI_API_KEY")
 
@@ -2003,17 +1765,9 @@ async def realtime_token(payload: RealtimeRequest) -> dict:
     return response.json()
 
 
-# --- WebSocket ---------------------------------------------------------------
-
-
 @app.websocket("/ws/{session_id}")
 async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
-    """Реалтайм-разговор.
-
-    Клиент шлёт поток PCM16 16 кГц моно; сервер сам определяет конец
-    реплики (VAD) и отвечает событиями. Клиенту не нужно реализовывать
-    ни VAD, ни перекодирование — только захват микрофона.
-    """
+    """Реалтайм-разговор."""
     await websocket.accept()
 
     async with db() as session:
@@ -2024,7 +1778,7 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
             return
 
     buffer = VoiceBuffer()
-    busy = False   # пока обрабатываем реплику, новый звук не копим
+    busy = False
 
     await websocket.send_json(
         {
@@ -2066,17 +1820,15 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
                     session, conversation, transcript, report=report
                 )
 
-            # Реплика уходит немедленно — разбор ещё считается
             await websocket.send_json({"type": "reply", **turn_payload(result)["reply"]})
 
-            # Догоняет через пару секунд, пока коуч уже говорит
             corrections = await finalise_analysis(result, user_id, report)
             if corrections:
                 await websocket.send_json(
                     {"type": "corrections", "items": corrections}
                 )
 
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("Реплика не обработана")
             await websocket.send_json({"type": "error", "message": str(exc)})
         finally:
@@ -2089,7 +1841,7 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
 
             if kind == "audio":
                 if busy:
-                    continue     # коуч ещё отвечает — звук игнорируем
+                    continue
                 try:
                     chunk = base64.b64decode(payload.get("data", ""), validate=True)
                 except (binascii.Error, ValueError):
@@ -2109,7 +1861,6 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
                     await process(buffer.take_wav())
 
             elif kind == "commit":
-                # Клиент сам решил, что реплика закончена
                 if busy or not buffer.triggered:
                     continue
                 await websocket.send_json(
@@ -2143,7 +1894,7 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
                         await websocket.send_json(
                             {"type": "corrections", "items": corrections}
                         )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     log.exception("Текстовая реплика не обработана")
                     await websocket.send_json({"type": "error", "message": str(exc)})
                 finally:
@@ -2166,17 +1917,11 @@ async def realtime_socket(websocket: WebSocket, session_id: int) -> None:
             pass
 
 
-# =============================================================================
-
 if __name__ == "__main__":
     import uvicorn
 
     print(f"\n  AI Coach API -> http://{settings.host}:{settings.port}")
     print(f"  Документация -> http://{settings.host}:{settings.port}/docs\n")
-    # Передаём объект, а не строку "main:app": строка заставила бы uvicorn
-    # импортировать модуль повторно, и вся инициализация выполнилась бы
-    # дважды — второй engine к БД, потерянные записи о подмене .env.
-    # Автоперезагрузка при этом недоступна, для неё есть uvicorn main:app --reload
     uvicorn.run(
         app,
         host=settings.host,

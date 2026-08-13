@@ -1,24 +1,4 @@
-/* Three.js сцена: сфера и кольцо-осциллограф, живущее от тембра голоса.
- *
- * Как спектр превращается в движение
- * ---------------------------------
- * Каждый кадр AnalyserNode отдаёт 64 полосы частот. Они пишутся в
- * DataTexture 64x1, а шейдеры сэмплируют её по УГЛУ точки:
- *
- *     u = |atan2(y, x)| / PI      ->  0 справа, 1 слева
- *     radius = base + band(u) * amp
- *
- * Модуль угла даёт зеркальность: шов кольца сходится сам собой, и форма
- * читается как единый объект, а не как бегущая полоса.
- *
- * Почему без bloom и без Additive
- * -------------------------------
- * Раньше всё рисовалось аддитивно и прогонялось через UnrealBloomPass —
- * получалось свечение, в котором форма тонула: видно было «ярче/тусклее»,
- * а не «как двигается». Теперь обычное смешивание и никакой постобработки:
- * чёткая линия, по которой реально видно тембр. Побочно ушёл полноэкранный
- * проход постобработки — кадры дешевле.
- */
+
 
 import * as THREE from 'three';
 
@@ -30,7 +10,7 @@ const MODE_COLORS = {
   idle:      '#4d9fff',
   listening: '#3ddc97',
   thinking:  '#ffb347',
-  speaking:  null,      // берётся из цвета персоны
+  speaking:  null,
 };
 
 export class CoachScene {
@@ -61,8 +41,6 @@ export class CoachScene {
     window.addEventListener('pointermove', this._onPointer);
   }
 
-  // ---------------------------------------------------------------- setup
-
   _initRenderer() {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas, antialias: true, alpha: true,
@@ -77,12 +55,9 @@ export class CoachScene {
     );
     this.camera.position.set(0, 0, 4.35);
 
-    // Сфера крутится и реагирует на курсор
     this.group = new THREE.Group();
     this.scene.add(this.group);
 
-    // Кольца-осциллографы живут отдельно: они всегда смотрят в камеру,
-    // иначе волна уходила бы в перспективу и переставала читаться
     this.flat = new THREE.Group();
     this.scene.add(this.flat);
   }
@@ -108,8 +83,7 @@ export class CoachScene {
   }
 
   _buildCore() {
-    // Тёмная матовая сфера: даёт силуэт, на фоне которого читается волна.
-    // Никакого аддитивного свечения — только слабая кромка по краю.
+
     const mat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       transparent: true,
@@ -128,7 +102,7 @@ export class CoachScene {
 
         void main() {
           float rim = pow(1.0 - max(dot(vN, normalize(-vP)), 0.0), 3.2);
-          vec3 body = vec3(0.035, 0.055, 0.10);         // тёмно-синий корпус
+          vec3 body = vec3(0.035, 0.055, 0.10);
           vec3 col = mix(body, uColor * 0.55, rim);
           gl_FragColor = vec4(col, 0.92);
         }`,
@@ -139,8 +113,7 @@ export class CoachScene {
   }
 
   _buildGlobe() {
-    // Точки по спирали Фибоначчи — равномерно, без полюсных сгущений.
-    // Держим их спокойными: работу показывает волна, а не мерцание точек.
+
     const pos = new Float32Array(DOTS * 3);
     const seed = new Float32Array(DOTS);
     const golden = Math.PI * (3 - Math.sqrt(5));
@@ -197,7 +170,6 @@ export class CoachScene {
     this.group.add(this.globe);
   }
 
-  /** Лента постоянной толщины вдоль окружности: две кромки на общем радиусе. */
   _ribbon(radius, amp, thickness, opacity) {
     const count = RING_SEGMENTS;
     const pos = new Float32Array(count * 2 * 3);
@@ -212,7 +184,7 @@ export class CoachScene {
         pos[v * 3] = x;
         pos[v * 3 + 1] = y;
         pos[v * 3 + 2] = 0;
-        side[v] = s === 0 ? -1 : 1;      // внутренняя / внешняя кромка
+        side[v] = s === 0 ? -1 : 1;
       }
       const a = i * 2, b = i * 2 + 1;
       const c = ((i + 1) % count) * 2, d = c + 1;
@@ -225,9 +197,7 @@ export class CoachScene {
     geo.setIndex(index);
 
     const mat = new THREE.ShaderMaterial({
-      // Спред копирует ССЫЛКИ на общие uniform-объекты: uAudio, uTime,
-      // uReact и uColor остаются теми же, что у сферы, и обновляются
-      // в одном месте. Собственные у ленты только геометрические.
+
       uniforms: {
         ...this.uniforms,
         uRadius:  { value: radius },
@@ -247,7 +217,6 @@ export class CoachScene {
         void main() {
           vec2 dir = normalize(position.xy);
           float ang = atan(position.y, position.x);
-          // Модуль угла -> шов кольца сходится без разрыва
           float u = abs(ang) / 3.14159265;
           float band = texture2D(uAudio, vec2(clamp(u, 0.0, 1.0), 0.5)).r;
           vBand = band;
@@ -264,8 +233,6 @@ export class CoachScene {
         varying float vBand;
 
         void main() {
-          // Линия чуть плотнее там, где энергии больше — но именно плотнее,
-          // а не ярче: свечения быть не должно
           gl_FragColor = vec4(uColor, uOpacity * (0.55 + vBand * 0.45 * uReact));
         }`,
     });
@@ -274,15 +241,15 @@ export class CoachScene {
   }
 
   _buildWaveRings() {
-    // Главный индикатор тембра: чёткое кольцо, которое деформируется
+
     this.wave = this._ribbon(1.34, 0.46, 0.0065, 0.95);
-    // Второе, шире и слабее — даёт объём движению
+
     this.waveEcho = this._ribbon(1.62, 0.62, 0.0035, 0.4);
     this.flat.add(this.wave, this.waveEcho);
   }
 
   _buildHudRings() {
-    // Тонкие статичные кольца — читаются как разметка прибора
+
     this.rings = [];
     const specs = [
       { r: 1.95, tilt: [1.32, 0.0, 0.25], speed:  0.10, op: 0.16 },
@@ -326,8 +293,6 @@ export class CoachScene {
     this.scene.add(this.stars);
   }
 
-  // ---------------------------------------------------------------- API
-
   setPersonaColor(hex) {
     this.personaColor.set(hex || '#4d9fff');
     this._applyColor();
@@ -347,7 +312,6 @@ export class CoachScene {
     const named = MODE_COLORS[this.mode];
     const target = named ? new THREE.Color(named) : this.personaColor;
 
-    // uColor общий для сферы и лент — одной записи достаточно
     this.uniforms.uColor.value.copy(target);
     for (const ring of this.rings) ring.material.color.copy(target);
   }
@@ -363,8 +327,6 @@ export class CoachScene {
     window.removeEventListener('pointermove', this._onPointer);
     this.renderer.dispose();
   }
-
-  // ---------------------------------------------------------------- loop
 
   _onResize() {
     const w = window.innerWidth, h = window.innerHeight;
@@ -384,16 +346,14 @@ export class CoachScene {
     if (this.analyser && reacting) {
       this.analyser.getByteFrequencyData(this.freq);
 
-      // Голос живёт в нижней части спектра — растягиваем её на все полосы,
-      // иначе половина кольца всегда мертва
       const span = Math.floor(this.freq.length * 0.45);
       let sum = 0;
 
       for (let i = 0; i < BANDS; i++) {
         const raw = this.freq[Math.floor((i / BANDS) * span)] / 255;
-        // Приподнимаем края, чтобы форма не обрывалась на шве
+
         const shaped = raw * (0.55 + 0.45 * Math.sin((i / BANDS) * Math.PI));
-        // Атака быстрая, спад плавный — так читается ритм речи
+
         this.smooth[i] += (shaped - this.smooth[i]) * (shaped > this.smooth[i] ? 0.6 : 0.13);
         this.bands[i] = Math.min(255, this.smooth[i] * 255);
         sum += this.smooth[i];
@@ -421,12 +381,10 @@ export class CoachScene {
 
     this._sampleAudio();
 
-    // Ленты делят эти же объекты — отдельно обновлять не нужно
     this.uniforms.uTime.value = t;
     this.uniforms.uReact.value = this.react;
     this.uniforms.uLevel.value = this.level;
 
-    // Пока думает — крутится заметно быстрее: видно, что работа идёт
     const spin = this.mode === 'thinking' ? 0.5 : 0.11;
     this.globe.rotation.y += dt * spin;
     this.core.rotation.y += dt * spin;
@@ -434,8 +392,6 @@ export class CoachScene {
     for (const ring of this.rings) ring.rotation.z += dt * ring.userData.speed;
     this.stars.rotation.y += dt * 0.005;
 
-    // Кольца волны чуть доворачиваются — движение живее, но плоскость
-    // остаётся к камере, иначе волна ушла бы в перспективу
     this.flat.rotation.z += dt * 0.03;
 
     this.group.rotation.x += (this.pointer.y * 0.16 - this.group.rotation.x) * 0.04;
