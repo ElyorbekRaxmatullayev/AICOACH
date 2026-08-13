@@ -1,0 +1,21 @@
+# --- API ---
+fastapi>=0.115
+uvicorn[standard]>=0.34
+python-multipart>=0.0.9        # приём файлов на /api/turn
+pydantic>=2.10
+pydantic-settings>=2.7
+python-dotenv>=1.0
+httpx>=0.28
+
+# --- БД ---
+sqlalchemy>=2.0.36
+aiosqlite>=0.20
+
+# --- LLM провайдеры (SDK быстро меняются — нижняя граница, а не пин) ---
+openai>=2.0
+google-genai>=1.0
+anthropic>=0.100
+
+# --- Аудио: тащит с собой бинарник ffmpeg, ставить руками ничего не надо.
+#     Нужен только для REST-загрузки файлов; WebSocket идёт мимо (сырой PCM).
+imageio-ffmpeg>=0.5

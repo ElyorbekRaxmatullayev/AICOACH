@@ -1,0 +1,32 @@
+# Секреты — НИКОГДА не коммитить
+.env
+.env.local
+*.key
+
+# База
+*.db
+*.db-journal
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Аудио-времянки
+*.mp3
+*.wav
+*.ogg
+*.webm
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
